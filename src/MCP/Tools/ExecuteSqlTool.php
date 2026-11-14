@@ -180,18 +180,42 @@ class ExecuteSqlTool implements ToolInterface
     /**
      * 使用 ThinkPHP Db 门面执行查询
      *
+     * MCP 服务是常驻进程，长连接空闲超过 MySQL 的 wait_timeout 会被服务端单方面断开；
+     * 而 PDOConnection::connect() 对已存在的连接直接复用、不会自动重连，
+     * 下次查询就会报 2006 MySQL server has gone away。
+     * 这里在识别到「连接已断」时，借 DbManager 的 force 参数重建连接实例后重试一次。
+     *
      * @return array<int, array<string, mixed>>
      */
     private function runQuery(string $sql, ?string $connection): array
     {
+        try {
+            return $this->queryViaDb($sql, $connection, false);
+        } catch (\Throwable $e) {
+            if (!$this->isConnectionLost($e)) {
+                throw $e;
+            }
+
+            // 连接已断：强制重建连接后重试一次（SQL 已通过只读校验，重试无副作用）
+            return $this->queryViaDb($sql, $connection, true);
+        }
+    }
+
+    /**
+     * 通过 DbManager 执行查询
+     *
+     * @param bool $forceReconnect 为 true 时强制新建连接实例，绕开内部对死连接的复用
+     * @return array<int, array<string, mixed>>
+     */
+    private function queryViaDb(string $sql, ?string $connection, bool $forceReconnect): array
+    {
         /** @var \think\DbManager $db */
         $db = $this->app->db;
 
-        if ($connection !== null && $connection !== '') {
-            $result = $db->connect($connection)->query($sql);
-        } else {
-            $result = $db->query($sql);
-        }
+        $name = ($connection !== null && $connection !== '') ? $connection : null;
+
+        // connect($name, true) 会走 DbManager::instance() → createConnection()，得到全新实例
+        $result = $db->connect($name, $forceReconnect)->query($sql);
 
         // ThinkPHP query() 返回数组
         if (!is_array($result)) {
@@ -199,6 +223,31 @@ class ExecuteSqlTool implements ToolInterface
         }
 
         return $result;
+    }
+
+    /**
+     * 判断异常是否为「连接已断开」这类可重试错误
+     */
+    private function isConnectionLost(\Throwable $e): bool
+    {
+        $message = $e->getMessage();
+
+        foreach (['gone away', 'Lost connection', 'Broken pipe'] as $needle) {
+            if (stripos($message, $needle) !== false) {
+                return true;
+            }
+        }
+
+        if ($e instanceof \PDOException) {
+            $driverCode = $e->errorInfo[1] ?? null;
+
+            // 2006 server has gone away；2013 lost connection during query
+            if (in_array((int)$driverCode, [2006, 2013], true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
