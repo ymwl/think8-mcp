@@ -39,7 +39,7 @@ class ExplainUrlTool implements ToolInterface
             'properties' => [
                 'url' => [
                     'type'        => 'string',
-                    'description' => '要解释的路径或完整 URL，如 /plugins/dchaxun/index/index 或 http://host/api/user/1?x=1（查询串会被忽略）',
+                    'description' => '要解释的路径或完整 URL，如 /addons/source/index/index 或 http://host/api/user/1?x=1（查询串会被忽略）',
                 ],
                 'method' => [
                     'type'        => 'string',
@@ -57,7 +57,7 @@ class ExplainUrlTool implements ToolInterface
         $method = strtoupper(trim((string)($params['method'] ?? 'GET'))) ?: 'GET';
 
         if ($input === '') {
-            return '错误：url 参数不能为空。示例：/plugins/dchaxun/index/index';
+            return '错误：url 参数不能为空。示例：/addons/source/index/index';
         }
 
         $path = $this->normalizePath($input);
@@ -86,7 +86,8 @@ class ExplainUrlTool implements ToolInterface
         if ($matches === []) {
             $output .= "未命中任何已注册路由。\n";
             $output .= "\n提示：本结果基于路由文件静态分析（正则），Route::group 等动态注册可能未覆盖；"
-                . "若为插件地址（/plugins/...），确认 app/{应用}/route/ 下的分发规则是否生效。";
+                . "插件原生地址 /addons/{插件}/{控制器}/{操作} 由框架 Service::boot() 在启动时动态注册，静态分析扫不到，"
+                . "未命中不代表该地址不可用；伪静态短地址见 config/addons.php 的 route 表。";
 
             return $output;
         }

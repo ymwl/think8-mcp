@@ -25,7 +25,7 @@ class Protocol
 
     // Server 信息
     public const SERVER_NAME    = 'think8-mcp';
-    public const SERVER_VERSION = '1.0.4';
+    public const SERVER_VERSION = '1.0.5';
 
     // JSON-RPC 版本
     public const JSONRPC_VERSION = '2.0';

@@ -208,6 +208,9 @@ class RoutesTool implements ToolInterface
     {
         $routes = [];
 
+        // 先剔除纯注释行，否则被注释掉的路由会被当成已注册（旧版 /plugins 分发残留即由此误报）
+        $content = $this->stripCommentLines($content);
+
         // 统计 Route::group：分组内路由无法被当前正则静态解析，仅用于输出完整性提示
         if (preg_match_all('/Route\s*::\s*group\s*\(/i', $content, $groupMatches) > 0) {
             $this->unparsedGroupCount += count($groupMatches[0]);
@@ -266,6 +269,34 @@ class RoutesTool implements ToolInterface
         }
 
         return $routes;
+    }
+
+    /**
+     * 剔除纯注释行（行首为 //、#、/*、*）
+     *
+     * 静态分析只看文本，不剔注释会把注释掉的路由当成已注册；按行判断而非整段正则，
+     * 避免误伤路由字符串里的 //（如带 http:// 域名的规则）。
+     */
+    private function stripCommentLines(string $content): string
+    {
+        $kept = [];
+
+        foreach (preg_split('/\R/', $content) ?: [] as $line) {
+            $trimmed = ltrim($line);
+
+            if ($trimmed === ''
+                || str_starts_with($trimmed, '//')
+                || str_starts_with($trimmed, '#')
+                || str_starts_with($trimmed, '/*')
+                || str_starts_with($trimmed, '*')
+            ) {
+                continue;
+            }
+
+            $kept[] = $line;
+        }
+
+        return implode("\n", $kept);
     }
 
     /**
