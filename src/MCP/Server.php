@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ymwl\think8mcp\MCP;
 
 use ymwl\think8mcp\MCP\Tools\ToolInterface;
-use ymwl\think8mcp\MCP\SkillsRegistry;
 
 /**
  * MCP Server 核心
@@ -26,15 +25,6 @@ class Server
 
     /** @var bool 是否已输出过 STDERR 标识，确保关键日志始终可见 */
     private bool $stderrEnabled;
-
-    /** @var PromptsRegistry|null 已注册的提示词注册表 */
-    private ?PromptsRegistry $promptsRegistry = null;
-
-    /** @var SkillsRegistry|null 已注册的技能文档注册表 */
-    private ?SkillsRegistry $skillsRegistry = null;
-
-    /** @var string MCP instructions（Guidelines 内容） */
-    private string $instructions = '';
 
     public function __construct(bool $debug = false)
     {
@@ -62,33 +52,6 @@ class Server
         foreach ($tools as $tool) {
             $this->registerTool($tool);
         }
-        return $this;
-    }
-
-    /**
-     * 设置 Prompts 注册表
-     */
-    public function setPromptsRegistry(PromptsRegistry $registry): self
-    {
-        $this->promptsRegistry = $registry;
-        return $this;
-    }
-
-    /**
-     * 设置 Skills 注册表
-     */
-    public function setSkillsRegistry(SkillsRegistry $registry): self
-    {
-        $this->skillsRegistry = $registry;
-        return $this;
-    }
-
-    /**
-     * 设置 MCP instructions（Guidelines 内容）
-     */
-    public function setInstructions(string $instructions): self
-    {
-        $this->instructions = $instructions;
         return $this;
     }
 
@@ -182,11 +145,6 @@ class Server
             Protocol::METHOD_PING          => Protocol::buildPongResponse($id),
             Protocol::METHOD_CANCEL        => null, // 取消通知，不需要响应
             Protocol::METHOD_LEGACY_CANCEL => null, // 兼容旧客户端的取消通知
-            Protocol::METHOD_PROMPTS_LIST        => $this->handlePromptsList($id),
-            Protocol::METHOD_PROMPTS_GET         => $this->handlePromptsGet($id, $params),
-            Protocol::METHOD_RESOURCES_LIST      => $this->handleResourcesList($id),
-            Protocol::METHOD_RESOURCES_READ      => $this->handleResourcesRead($id, $params),
-            Protocol::METHOD_RESOURCES_SUBSCRIBE => null, // 不支持订阅，忽略
             default                              => $isNotification
                 ? null
                 : Protocol::buildErrorResponse($id, Protocol::ERROR_METHOD_NOT_FOUND, "Method not found: {$method}"),
@@ -205,7 +163,7 @@ class Server
 
         $this->log("收到 initialize 请求: 客户端={$clientName} v{$clientVersion}, 请求协议版本={$protocolVersion}", false);
 
-        $response = Protocol::buildInitializeResponse($id, $this->instructions, $protocolVersion);
+        $response = Protocol::buildInitializeResponse($id, $protocolVersion);
         $this->initialized = true;
 
         $negotiated = $response['result']['protocolVersion'] ?? '?';
@@ -258,97 +216,46 @@ class Server
             );
         }
 
-        $tool = $this->tools[$toolName];
+        $tool  = $this->tools[$toolName];
+        $input = is_array($toolInput) ? $toolInput : [];
 
-        $this->log("执行工具: {$toolName}，参数: " . json_encode($toolInput, JSON_UNESCAPED_UNICODE), false);
+        $this->log("执行工具: {$toolName}，参数: " . json_encode($input, JSON_UNESCAPED_UNICODE), false);
+
+        // 先按工具自己声明的 schema 校验参数：缺必填、类型不符、越界的当场指回字段，
+        // 用 isError 结果回给模型（而不是协议错误），让它改对参数再调一次
+        $checked = InputValidator::check($input, $tool->getInputSchema());
+
+        if ($checked['errors'] !== []) {
+            $this->log("工具 {$toolName} 参数校验失败：" . implode('；', $checked['errors']));
+
+            return Protocol::buildToolErrorResponse(
+                $id,
+                "参数不合规，工具未执行：\n- " . implode("\n- ", $checked['errors'])
+                . "\n\n请按提示修正参数后重试。"
+            );
+        }
 
         try {
-            $result = $tool->execute(is_array($toolInput) ? $toolInput : []);
+            $result = $tool->execute($checked['arguments']);
             $this->log("工具 {$toolName} 执行完成，结果长度: " . strlen($result), false);
             return Protocol::buildToolCallResponse($id, $result);
         } catch (\Throwable $e) {
             $this->log("工具 {$toolName} 执行异常: " . $e->getMessage());
-            return Protocol::buildErrorResponse(
+
+            // 工具自身的失败（业务校验不过、磁盘/数据库/网络出错）按 MCP 规范回成
+            // isError 结果而不是协议错误：客户端会将其当作可读的失败原因交给模型，
+            // 模型才能据此换参数、换做法或直接告诉使用者原因
+            return Protocol::buildToolErrorResponse(
                 $id,
-                Protocol::ERROR_INTERNAL_ERROR,
-                "Tool execution failed: " . $e->getMessage()
+                "工具 {$toolName} 执行失败：{$e->getMessage()}\n"
+                . "若属参数或环境问题，请修正后重试；若属配置限制（例如工具被开关禁用），重复调用不会生效。"
             );
         }
-    }
-
-    /**
-     * 处理 prompts/list 请求
-     */
-    private function handlePromptsList(int|string|null $id): array
-    {
-        if ($this->promptsRegistry === null) {
-            return Protocol::buildPromptsListResponse($id, []);
-        }
-
-        return Protocol::buildPromptsListResponse($id, $this->promptsRegistry->list());
-    }
-
-    /**
-     * 处理 prompts/get 请求
-     */
-    private function handlePromptsGet(int|string|null $id, array $params): array
-    {
-        $name = $params['name'] ?? '';
-
-        if ($this->promptsRegistry === null) {
-            return Protocol::buildErrorResponse($id, Protocol::ERROR_METHOD_NOT_FOUND, "Prompt not found: {$name}");
-        }
-
-        $prompt = $this->promptsRegistry->get($name, $params['arguments'] ?? []);
-
-        if ($prompt === null) {
-            return Protocol::buildErrorResponse($id, Protocol::ERROR_METHOD_NOT_FOUND, "Prompt not found: {$name}");
-        }
-
-        return Protocol::buildPromptGetResponse($id, $prompt['description'], $prompt['messages']);
-    }
-
-    /**
-     * 处理 resources/list 请求
-     */
-    private function handleResourcesList(int|string|null $id): array
-    {
-        if ($this->skillsRegistry === null) {
-            return Protocol::buildResourcesListResponse($id, []);
-        }
-        return Protocol::buildResourcesListResponse($id, $this->skillsRegistry->list());
-    }
-
-    /**
-     * 处理 resources/read 请求
-     */
-    private function handleResourcesRead(int|string|null $id, array $params): array
-    {
-        $uri = $params['uri'] ?? '';
-
-        if ($this->skillsRegistry === null) {
-            return Protocol::buildErrorResponse(
-                $id,
-                Protocol::ERROR_METHOD_NOT_FOUND,
-                "Resource not found: {$uri}"
-            );
-        }
-
-        $content = $this->skillsRegistry->read($uri);
-
-        if ($content === null) {
-            return Protocol::buildErrorResponse(
-                $id,
-                Protocol::ERROR_METHOD_NOT_FOUND,
-                "Resource not found: {$uri}"
-            );
-        }
-
-        return Protocol::buildResourceReadResponse($id, $uri, $content);
     }
 
     /**
      * 将响应编码为 JSON 并写入 STDOUT
+     *
      * 若写入失败（SIGPIPE 被忽略后 fwrite 返回 false），说明客户端已断开，优雅退出。
      */
     private function sendResponse(array $response): void

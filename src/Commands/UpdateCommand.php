@@ -6,26 +6,23 @@ namespace ymwl\think8mcp\Commands;
 
 use think\console\Command;
 use think\console\Input;
-use think\console\input\Option;
 use think\console\Output;
+use ymwl\think8mcp\Install\Agents\Agent;
 use ymwl\think8mcp\Install\AgentsDetector;
 
 /**
- * 同步更新 Skills 和 MCP 配置
+ * 同步更新 MCP 客户端配置
  *
  * 功能：
  *   1. 检测项目中哪些编辑器已配置 MCP
  *   2. 重新写入最新的 MCP 配置（不覆盖已有 server 条目）
- *   3. 列出当前 Skills 状态
  */
 class UpdateCommand extends Command
 {
     protected function configure(): void
     {
         $this->setName('mcp:update')
-            ->setDescription('更新 Think8 MCP 的 MCP 配置和 Skills 状态')
-            ->addOption('mcp-only',    null, Option::VALUE_NONE, '仅更新 MCP 配置文件，跳过 Skills 检查')
-            ->addOption('skills-only', null, Option::VALUE_NONE, '仅检查 Skills，跳过 MCP 更新');
+            ->setDescription('更新各 AI 编辑器的 MCP 配置');
     }
 
     protected function execute(Input $input, Output $output): int
@@ -36,19 +33,8 @@ class UpdateCommand extends Command
         $output->writeln('<info>╚══════════════════════════════════════╝</info>');
         $output->writeln('');
 
-        $rootPath   = $this->app->getRootPath();
-        $mcpOnly    = (bool)$input->getOption('mcp-only');
-        $skillsOnly = (bool)$input->getOption('skills-only');
-
-        // ── 1. 更新 MCP 配置 ─────────────────────────────────────────
-        if (!$skillsOnly) {
-            $this->updateMcpConfigs($rootPath, $output);
-        }
-
-        // ── 2. 检查 Skills ───────────────────────────────────────────
-        if (!$mcpOnly) {
-            $this->checkSkills($rootPath, $output);
-        }
+        $rootPath = $this->app->getRootPath();
+        $this->updateMcpConfigs($rootPath, $output);
 
         $output->writeln('<info>✓ 更新完成！</info>');
         $output->writeln('');
@@ -78,55 +64,25 @@ class UpdateCommand extends Command
         }
 
         foreach ($detected as $agent) {
-            $configPath = $rootPath . ltrim($agent->mcpConfigPath(), DIRECTORY_SEPARATOR);
-            $alreadyExists = file_exists($rootPath . $agent->mcpConfigPath());
+            // 界面型客户端没有配置文件可写，写也会失败，直接告知用户去何处配置
+            if ($agent->configType() === Agent::CONFIG_MANUAL) {
+                $output->writeln("  <comment>•</comment> {$agent->displayName()}：需在客户端界面手动添加，本命令不处理");
+                continue;
+            }
+
+            $configFile   = rtrim($rootPath, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $agent->mcpConfigPath();
+            $alreadyExist = file_exists($configFile);
 
             $ok = $agent->writeMcpConfig($rootPath);
 
             if ($ok) {
-                $action = $alreadyExists ? '已检查' : '已生成';
+                $action = $alreadyExist ? '已检查' : '已生成';
                 $output->writeln("  <info>✓</info> {$agent->displayName()}：{$action} {$agent->mcpConfigPath()}");
             } else {
                 $output->writeln("  <error>✗</error> {$agent->displayName()}：写入失败 {$agent->mcpConfigPath()}");
             }
         }
 
-        $output->writeln('');
-    }
-
-    private function checkSkills(string $rootPath, Output $output): void
-    {
-        $output->writeln('<comment>── Skills 状态 ────────────────────────────</comment>');
-
-        $skillsDir = rtrim($rootPath, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
-            . '.ai' . DIRECTORY_SEPARATOR . 'skills';
-
-        if (!is_dir($skillsDir)) {
-            $output->writeln('  <comment>未找到 .ai/skills/ 目录。</comment>');
-            $output->writeln('  使用 <comment>php think mcp:add-skill owner/repo</comment> 从 GitHub 安装 Skill。');
-            $output->writeln('');
-            return;
-        }
-
-        $dirs = glob($skillsDir . DIRECTORY_SEPARATOR . '*', GLOB_ONLYDIR) ?: [];
-
-        if (empty($dirs)) {
-            $output->writeln('  <comment>.ai/skills/ 目录为空。</comment>');
-            $output->writeln('');
-            return;
-        }
-
-        $output->writeln(sprintf('  找到 <info>%d</info> 个已安装的 Skill：', count($dirs)));
-        foreach ($dirs as $dir) {
-            $name      = basename($dir);
-            $skillFile = $dir . DIRECTORY_SEPARATOR . 'SKILL.md';
-            $status    = is_file($skillFile) ? '<info>✓</info>' : '<comment>⚠ 缺少 SKILL.md</comment>';
-            $output->writeln("    {$status} {$name}");
-        }
-
-        $output->writeln('');
-        $output->writeln('  使用 <comment>php think mcp:list-skills</comment> 查看详细信息。');
-        $output->writeln('  使用 <comment>php think mcp:add-skill owner/repo</comment> 添加更多 Skill。');
         $output->writeln('');
     }
 }

@@ -5,9 +5,7 @@ declare(strict_types=1);
 namespace ymwl\think8mcp;
 
 use think\Service;
-use ymwl\think8mcp\Commands\AddSkillCommand;
 use ymwl\think8mcp\Commands\InstallCommand;
-use ymwl\think8mcp\Commands\ListSkillsCommand;
 use ymwl\think8mcp\Commands\ServeCommand;
 use ymwl\think8mcp\Commands\UpdateCommand;
 
@@ -30,8 +28,6 @@ class McpServiceProvider extends Service
             'mcp:install'     => InstallCommand::class,
             'mcp:serve'       => ServeCommand::class,
             'mcp:update'      => UpdateCommand::class,
-            'mcp:add-skill'   => AddSkillCommand::class,
-            'mcp:list-skills' => ListSkillsCommand::class,
         ]);
     }
 }

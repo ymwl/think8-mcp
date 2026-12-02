@@ -146,22 +146,8 @@ class ServeCommand extends Command
             fwrite(STDERR, "按 Ctrl+C 停止服务器\n");
         }
 
-        // 加载 Guidelines
-        $guidelinesLoader = new \ymwl\think8mcp\MCP\GuidelinesLoader($app->getRootPath());
-        $server->setInstructions($guidelinesLoader->load());
-
-        // 加载 Prompts
-        $promptsRegistry = new \ymwl\think8mcp\MCP\PromptsRegistry($app->getRootPath());
-        $promptsRegistry->loadAll();
-        $server->setPromptsRegistry($promptsRegistry);
-
-        // 加载 Skills
-        $skillsRegistry = new \ymwl\think8mcp\MCP\SkillsRegistry($app->getRootPath());
-        $skillsRegistry->loadAll();
-        $server->setSkillsRegistry($skillsRegistry);
-        if ($debug) {
-            fwrite(STDERR, "Skills 系统已加载（" . count($skillsRegistry->list()) . " 个技能）\n");
-        }
+        // 不加载 Guidelines / Prompts / Skills：MCP 服务端只提供工具与数据查询，
+        // 项目规范由客户端的 AGENTS.md 承担，不在握手里重复下发
 
         // 丢弃启动期间缓冲区中积累的任何意外 STDOUT 输出，确保 JSON-RPC 流干净
         while (ob_get_level() > $startObLevel) {
